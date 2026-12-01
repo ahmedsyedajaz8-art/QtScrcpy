@@ -1,7 +1,15 @@
 diff --git a/src/device/controller/inputconvert/inputconvertgame.cpp b/src/device/controller/inputconvert/inputconvertgame.cpp
 --- a/src/device/controller/inputconvert/inputconvertgame.cpp
 +++ b/src/device/controller/inputconvert/inputconvertgame.cpp
-@@ -85,6 +85,15 @@
+@@ -4,6 +4,7 @@
+ #include <QTimer>
+ #include <QTime>
+ #include <QRandomGenerator>
++#include <cmath>
+ 
+ #ifdef Q_OS_MACOS
+ #include <CoreGraphics/CoreGraphics.h>
+@@ -85,6 +86,15 @@
          updateSize(frameSize, showSize);
          if (!from || from->isAutoRepeat()) {
              return;
@@ -17,7 +25,24 @@ diff --git a/src/device/controller/inputconvert/inputconvertgame.cpp b/src/devic
          }
  
          // small eyes
-@@ -320,15 +329,20 @@
+@@ -191,12 +201,13 @@
+     }
+ 
+     QPoint absolutePos = calcFrameAbsolutePos(pos).toPoint();
+-    static QPoint lastAbsolutePos = absolutePos;
+-    if (AMOTION_EVENT_ACTION_MOVE == action && lastAbsolutePos == absolutePos) {
++    if (AMOTION_EVENT_ACTION_MOVE == action && m_lastTouchPosValid[id]
++        && m_lastTouchPos[id] == absolutePos) {
+         delete controlMsg;
+         return;
+     }
+-    lastAbsolutePos = absolutePos;
++    m_lastTouchPos[id] = absolutePos;
++    m_lastTouchPosValid[id] = (AMOTION_EVENT_ACTION_UP != action);
+ 
+     controlMsg->setInjectTouchMsgData(
+         static_cast<quint64>(id),
+@@ -320,15 +331,20 @@
  {
      int key = from->key();
      bool flag = from->type() == QEvent::KeyPress;
@@ -40,18 +65,32 @@ diff --git a/src/device/controller/inputconvert/inputconvertgame.cpp b/src/devic
      }
  
      // calc offset and pressed number
-@@ -336,7 +350,9 @@
-     int pressedNum = 0;
-     if (m_ctrlSteerWheel.pressedUp) {
+@@ -350,10 +366,34 @@
          ++pressedNum;
--        offset.ry() -= node.data.steerWheel.up.extendOffset;
-+        const double normal = node.data.steerWheel.up.extendOffset;
-+        const double extended = qMin(normal * 3.0, qMax(0.0, node.data.steerWheel.centerPos.y() - 0.02));
-+        offset.ry() -= m_ctrlSteerWheel.rangeModifier ? extended : normal;
+         offset.rx() -= node.data.steerWheel.left.extendOffset;
      }
-     if (m_ctrlSteerWheel.pressedRight) {
-         ++pressedNum;
-@@ -354,6 +370,9 @@
++    // Use the same extended radius in every direction, in physical pixels.
++    // Clip along the direction vector so the touch stays inside the screen.
++    if (m_ctrlSteerWheel.rangeModifier && m_frameSize.width() > 0 && m_frameSize.height() > 0) {
++        const double x = int(m_ctrlSteerWheel.pressedRight) - int(m_ctrlSteerWheel.pressedLeft);
++        const double y = int(m_ctrlSteerWheel.pressedDown) - int(m_ctrlSteerWheel.pressedUp);
++        const double length = std::sqrt(x * x + y * y);
++        if (length > 0.0) {
++            const double radius = node.data.steerWheel.up.extendOffset * 3.0 * m_frameSize.height();
++            offset = QPointF(x * radius / (length * m_frameSize.width()),
++                             y * radius / (length * m_frameSize.height()));
++            const QPointF center = node.data.steerWheel.centerPos;
++            double scale = 1.0;
++            if (offset.x() > 0.0) scale = qMin(scale, (0.98 - center.x()) / offset.x());
++            if (offset.x() < 0.0) scale = qMin(scale, (0.02 - center.x()) / offset.x());
++            if (offset.y() > 0.0) scale = qMin(scale, (0.98 - center.y()) / offset.y());
++            if (offset.y() < 0.0) scale = qMin(scale, (0.02 - center.y()) / offset.y());
++            offset *= qBound(0.0, scale, 1.0);
++        } else {
++            offset = QPointF();
++        }
++    }
+     m_ctrlSteerWheel.delayData.pressedNum = pressedNum;
  
      // last key release and timer no active, active timer to detouch
      if (pressedNum == 0) {
@@ -61,7 +100,7 @@ diff --git a/src/device/controller/inputconvert/inputconvertgame.cpp b/src/devic
          if (m_ctrlSteerWheel.delayData.timer->isActive()) {
              m_ctrlSteerWheel.delayData.timer->stop();
              m_ctrlSteerWheel.delayData.queueTimer.clear();
-@@ -371,9 +390,14 @@
+@@ -371,9 +411,14 @@
      m_ctrlSteerWheel.delayData.queuePos.clear();
  
      // first press, get key and touch down
@@ -77,7 +116,7 @@ diff --git a/src/device/controller/inputconvert/inputconvertgame.cpp b/src/devic
          sendTouchDownEvent(id, node.data.steerWheel.centerPos);
  
          getDelayQueue(node.data.steerWheel.centerPos, node.data.steerWheel.centerPos+offset,
-@@ -386,6 +410,9 @@
+@@ -386,6 +431,9 @@
                        m_ctrlSteerWheel.delayData.queuePos,
                        m_ctrlSteerWheel.delayData.queueTimer);
      }
@@ -87,7 +126,157 @@ diff --git a/src/device/controller/inputconvert/inputconvertgame.cpp b/src/devic
      m_ctrlSteerWheel.delayData.timer->start();
      return;
  }
-@@ -727,6 +754,7 @@
+@@ -568,59 +616,74 @@
+     if (QEvent::MouseMove != from->type()) {
+         return false;
+     }
+-
+-    if (checkCursorPos(from)) {
+-        m_ctrlMouseMove.lastPos = QPointF(0.0, 0.0);
+-        return true;
+-    }
+-
+-    auto lastPos = m_ctrlMouseMove.lastPos;
+ #if (QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
+-    m_ctrlMouseMove.lastPos = from->localPos();
++    const QPointF pos = from->localPos();
+ #else
+-    m_ctrlMouseMove.lastPos = from->position();
++    const QPointF pos = from->position();
+ #endif
+-
+-    if (m_ctrlMouseMove.ignoreCount > 0) {
+-        --m_ctrlMouseMove.ignoreCount;
+-        return true;
+-    }
+-
+-    if (!lastPos.isNull() && m_processMouseMove) {
+-#if (QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
+-        QPointF distance_raw{from->localPos() - lastPos};
+-#else
+-        QPointF distance_raw{from->position() - lastPos};
+-#endif
+-        QPointF speedRatio  {m_keyMap.getMouseMoveMap().data.mouseMove.speedRatio};
+-        QPointF distance    {distance_raw.x() / speedRatio.x(), distance_raw.y() / speedRatio.y()};
+-
+-        mouseMoveStartTouch(from);
+-        startMouseMoveTimer();
+-
+-        m_ctrlMouseMove.lastConverPos.setX(m_ctrlMouseMove.lastConverPos.x() + distance.x() / m_showSize.width());
+-        m_ctrlMouseMove.lastConverPos.setY(m_ctrlMouseMove.lastConverPos.y() + distance.y() / m_showSize.height());
+-
+-        if (m_ctrlMouseMove.lastConverPos.x() < 0.05 || m_ctrlMouseMove.lastConverPos.x() > 0.95 || m_ctrlMouseMove.lastConverPos.y() < 0.05
+-            || m_ctrlMouseMove.lastConverPos.y() > 0.95) {
+-            if (m_ctrlMouseMove.smallEyes) {
+-                m_processMouseMove = false;
+-                int delay = 30;
+-                QTimer::singleShot(delay, this, [this]() { mouseMoveStopTouch(); });
+-                QTimer::singleShot(delay * 2, this, [this]() {
+-                    mouseMoveStartTouch(nullptr);
+-                    m_processMouseMove = true;
+-                });
+-            } else {
++    const bool hadLastPos = m_ctrlMouseMove.lastPosValid;
++    const QPointF raw = pos - m_ctrlMouseMove.lastPos;
++    m_ctrlMouseMove.lastPos = pos;
++    m_ctrlMouseMove.lastPosValid = true;
++
++    // Consume real motion before warping the desktop cursor. The warp destination
++    // becomes the next baseline, so the synthetic event contributes zero delta.
++    if (hadLastPos && !raw.isNull() && m_processMouseMove
++        && m_showSize.width() > 0 && m_showSize.height() > 0) {
++        const QPointF ratio = m_keyMap.getMouseMoveMap().data.mouseMove.speedRatio;
++        if (ratio.x() > 0.0 && ratio.y() > 0.0) {
++            QPointF remaining(raw.x() / ratio.x() / m_showSize.width(),
++                              raw.y() / ratio.y() / m_showSize.height());
++            mouseMoveStartTouch(from);
++            if (m_ctrlMouseMove.touching) {
++                startMouseMoveTimer();
++            }
++
++            // Finish a drag at the boundary, restart at its configured anchor,
++            // then consume the unused portion of the original mouse delta.
++            // The bound prevents pathological input from blocking the UI thread.
++            for (int segment = 0; segment < 4 && m_ctrlMouseMove.touching; ++segment) {
++                const QPointF current = m_ctrlMouseMove.lastConverPos;
++                const QPointF target = current + remaining;
++                if (target.x() >= 0.05 && target.x() <= 0.95
++                    && target.y() >= 0.05 && target.y() <= 0.95) {
++                    m_ctrlMouseMove.lastConverPos = target;
++                    sendTouchMoveEvent(getTouchID(Qt::ExtraButton24), target);
++                    break;
++                }
++
++                double fraction = 1.0;
++                if (target.x() < 0.05 && remaining.x() < 0.0)
++                    fraction = qMin(fraction, (0.05 - current.x()) / remaining.x());
++                if (target.x() > 0.95 && remaining.x() > 0.0)
++                    fraction = qMin(fraction, (0.95 - current.x()) / remaining.x());
++                if (target.y() < 0.05 && remaining.y() < 0.0)
++                    fraction = qMin(fraction, (0.05 - current.y()) / remaining.y());
++                if (target.y() > 0.95 && remaining.y() > 0.0)
++                    fraction = qMin(fraction, (0.95 - current.y()) / remaining.y());
++                fraction = qBound(0.0, fraction, 1.0);
++                const QPointF edge = current + remaining * fraction;
++                m_ctrlMouseMove.lastConverPos = edge;
++                sendTouchMoveEvent(getTouchID(Qt::ExtraButton24), edge);
++                remaining *= (1.0 - fraction);
++
++                if (m_ctrlMouseMove.smallEyes) {
++                    m_processMouseMove = false;
++                    QTimer::singleShot(30, this, [this]() { mouseMoveStopTouch(); });
++                    QTimer::singleShot(60, this, [this]() {
++                        if (m_gameMap) mouseMoveStartTouch(nullptr);
++                        m_processMouseMove = true;
++                    });
++                    break;
++                }
++
+                 mouseMoveStopTouch();
+-                m_ctrlMouseMove.ignoreCount = 5;
+-                return true;
++                mouseMoveStartTouch(from);
+             }
+         }
+-
+-        sendTouchMoveEvent(getTouchID(Qt::ExtraButton24), m_ctrlMouseMove.lastConverPos);
+-    }
+-
++    }
++
++    checkCursorPos(from);
+     return true;
+ }
+ 
+@@ -643,6 +706,8 @@
+     }
+ 
+     if (moveCursor) {
++        m_ctrlMouseMove.lastPos = QPointF(pos);
++        m_ctrlMouseMove.lastPosValid = true;
+         moveCursorTo(from, pos);
+     }
+ 
+@@ -683,6 +748,9 @@
+         QPointF mouseMoveStartPos
+             = m_ctrlMouseMove.smallEyes ? m_keyMap.getMouseMoveMap().data.mouseMove.smallEyes.pos : m_keyMap.getMouseMoveMap().data.mouseMove.startPos;
+         int id = attachTouchID(Qt::ExtraButton24);
++        if (id < 0) return;
++        mouseMoveStartPos.setX(qBound(0.051, mouseMoveStartPos.x(), 0.949));
++        mouseMoveStartPos.setY(qBound(0.051, mouseMoveStartPos.y(), 0.949));
+         sendTouchDownEvent(id, mouseMoveStartPos);
+         m_ctrlMouseMove.lastConverPos = mouseMoveStartPos;
+         m_ctrlMouseMove.touching = true;
+@@ -701,7 +769,7 @@
+ void InputConvertGame::startMouseMoveTimer()
+ {
+     stopMouseMoveTimer();
+-    m_ctrlMouseMove.timer = startTimer(500);
++    m_ctrlMouseMove.timer = startTimer(1200);
+ }
+ 
+ void InputConvertGame::stopMouseMoveTimer()
+@@ -727,6 +795,7 @@
      hideMouseCursor(m_gameMap);
  
      if (!m_gameMap) {
@@ -95,10 +284,27 @@ diff --git a/src/device/controller/inputconvert/inputconvertgame.cpp b/src/devic
          stopMouseMoveTimer();
          mouseMoveStopTouch();
      }
+@@ -736,6 +805,7 @@
+ 
+ void InputConvertGame::hideMouseCursor(bool hide)
+ {
++    m_ctrlMouseMove.lastPosValid = false;
+     if (hide) {
+ #ifdef QT_NO_DEBUG
+         QGuiApplication::setOverrideCursor(QCursor(Qt::BlankCursor));
 diff --git a/src/device/controller/inputconvert/inputconvertgame.h b/src/device/controller/inputconvert/inputconvertgame.h
 --- a/src/device/controller/inputconvert/inputconvertgame.h
 +++ b/src/device/controller/inputconvert/inputconvertgame.h
-@@ -92,6 +92,7 @@
+@@ -83,6 +83,8 @@
+     bool m_gameMap = false;
+     bool m_needBackMouseMove = false;
+     int m_multiTouchID[MULTI_TOUCH_MAX_NUM] = { 0 };
++    QPoint m_lastTouchPos[MULTI_TOUCH_MAX_NUM];
++    bool m_lastTouchPosValid[MULTI_TOUCH_MAX_NUM] = { false };
+     KeyMap m_keyMap;
+ 
+     bool m_processMouseMove = true;
+@@ -92,6 +94,7 @@
      {
          // the first key pressed
          int touchKey = Qt::Key_unknown;
@@ -106,3 +312,12 @@ diff --git a/src/device/controller/inputconvert/inputconvertgame.h b/src/device/
          bool pressedUp = false;
          bool pressedDown = false;
          bool pressedLeft = false;
+@@ -115,7 +118,7 @@
+         bool touching = false;
+         int timer = 0;
+         bool smallEyes = false;
+-        int ignoreCount = 0;
++        bool lastPosValid = false;
+     } m_ctrlMouseMove;
+ 
+     // for drag delay
