@@ -8,6 +8,7 @@ on:
       - '!QtScrcpy/res/**'
       - '.github/workflows/windows.yml'
       - 'ci/win**'
+      - 'patches/**'
   pull_request:
     paths:
       - 'QtScrcpy/**'
