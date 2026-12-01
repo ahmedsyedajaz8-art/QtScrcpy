@@ -1,0 +1,108 @@
+diff --git a/src/device/controller/inputconvert/inputconvertgame.cpp b/src/device/controller/inputconvert/inputconvertgame.cpp
+--- a/src/device/controller/inputconvert/inputconvertgame.cpp
++++ b/src/device/controller/inputconvert/inputconvertgame.cpp
+@@ -85,6 +85,15 @@
+         updateSize(frameSize, showSize);
+         if (!from || from->isAutoRepeat()) {
+             return;
++        }
++
++        // Shift changes the range of a W-based steering wheel.
++        if (from->key() == Qt::Key_Shift) {
++            const auto &wheel = m_keyMap.getKeyMapNodeKey(Qt::Key_W);
++            if (wheel.type == KeyMap::KMT_STEER_WHEEL) {
++                processSteerWheel(wheel, from);
++                return;
++            }
+         }
+ 
+         // small eyes
+@@ -320,15 +329,20 @@
+ {
+     int key = from->key();
+     bool flag = from->type() == QEvent::KeyPress;
++    const int previousPressedNum = m_ctrlSteerWheel.delayData.pressedNum;
+     // identify keys
+-    if (key == node.data.steerWheel.up.key) {
++    if (key == Qt::Key_Shift) {
++        m_ctrlSteerWheel.rangeModifier = flag;
++    } else if (key == node.data.steerWheel.up.key) {
+         m_ctrlSteerWheel.pressedUp = flag;
+     } else if (key == node.data.steerWheel.right.key) {
+         m_ctrlSteerWheel.pressedRight = flag;
+     } else if (key == node.data.steerWheel.down.key) {
+         m_ctrlSteerWheel.pressedDown = flag;
+-    } else { // left
++    } else if (key == node.data.steerWheel.left.key) {
+         m_ctrlSteerWheel.pressedLeft = flag;
++    } else {
++        return;
+     }
+ 
+     // calc offset and pressed number
+@@ -336,7 +350,9 @@
+     int pressedNum = 0;
+     if (m_ctrlSteerWheel.pressedUp) {
+         ++pressedNum;
+-        offset.ry() -= node.data.steerWheel.up.extendOffset;
++        const double normal = node.data.steerWheel.up.extendOffset;
++        const double extended = qMin(normal * 1.5, qMax(0.0, node.data.steerWheel.centerPos.y() - 0.02));
++        offset.ry() -= m_ctrlSteerWheel.rangeModifier ? extended : normal;
+     }
+     if (m_ctrlSteerWheel.pressedRight) {
+         ++pressedNum;
+@@ -354,6 +370,9 @@
+ 
+     // last key release and timer no active, active timer to detouch
+     if (pressedNum == 0) {
++        if (previousPressedNum == 0) {
++            return;
++        }
+         if (m_ctrlSteerWheel.delayData.timer->isActive()) {
+             m_ctrlSteerWheel.delayData.timer->stop();
+             m_ctrlSteerWheel.delayData.queueTimer.clear();
+@@ -371,9 +390,14 @@
+     m_ctrlSteerWheel.delayData.queuePos.clear();
+ 
+     // first press, get key and touch down
+-    if (pressedNum == 1 && flag) {
++    if (previousPressedNum == 0) {
+         m_ctrlSteerWheel.touchKey = from->key();
+         int id = attachTouchID(m_ctrlSteerWheel.touchKey);
++        if (id < 0) {
++            m_ctrlSteerWheel.delayData.pressedNum = 0;
++            return;
++        }
++        m_ctrlSteerWheel.delayData.currentPos = node.data.steerWheel.centerPos;
+         sendTouchDownEvent(id, node.data.steerWheel.centerPos);
+ 
+         getDelayQueue(node.data.steerWheel.centerPos, node.data.steerWheel.centerPos+offset,
+@@ -386,6 +410,9 @@
+                       m_ctrlSteerWheel.delayData.queuePos,
+                       m_ctrlSteerWheel.delayData.queueTimer);
+     }
++    // Finish at the exact requested position, even for short moves.
++    m_ctrlSteerWheel.delayData.queuePos.enqueue(node.data.steerWheel.centerPos + offset);
++    m_ctrlSteerWheel.delayData.queueTimer.enqueue(2);
+     m_ctrlSteerWheel.delayData.timer->start();
+     return;
+ }
+@@ -727,6 +754,7 @@
+     hideMouseCursor(m_gameMap);
+ 
+     if (!m_gameMap) {
++        m_ctrlSteerWheel.rangeModifier = false;
+         stopMouseMoveTimer();
+         mouseMoveStopTouch();
+     }
+diff --git a/src/device/controller/inputconvert/inputconvertgame.h b/src/device/controller/inputconvert/inputconvertgame.h
+--- a/src/device/controller/inputconvert/inputconvertgame.h
++++ b/src/device/controller/inputconvert/inputconvertgame.h
+@@ -92,6 +92,7 @@
+     {
+         // the first key pressed
+         int touchKey = Qt::Key_unknown;
++        bool rangeModifier = false;
+         bool pressedUp = false;
+         bool pressedDown = false;
+         bool pressedLeft = false;

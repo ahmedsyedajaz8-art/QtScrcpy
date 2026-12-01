@@ -66,6 +66,11 @@ jobs:
           fetch-depth: 0
           submodules: 'true'
       # 编译msvc
+      - name: Apply custom joystick patch
+        shell: bash
+        run: |
+          git -C QtScrcpy/QtScrcpyCore apply --check ../../patches/joystick-range.patch
+          git -C QtScrcpy/QtScrcpyCore apply ../../patches/joystick-range.patch
       - name: Build MSVC
         # shell介绍 https://help.github.com/en/actions/reference/workflow-syntax-for-github-actions#using-a-specific-shell
         shell: cmd
