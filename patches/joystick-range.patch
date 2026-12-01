@@ -46,7 +46,7 @@ diff --git a/src/device/controller/inputconvert/inputconvertgame.cpp b/src/devic
          ++pressedNum;
 -        offset.ry() -= node.data.steerWheel.up.extendOffset;
 +        const double normal = node.data.steerWheel.up.extendOffset;
-+        const double extended = qMin(normal * 1.5, qMax(0.0, node.data.steerWheel.centerPos.y() - 0.02));
++        const double extended = qMin(normal * 3.0, qMax(0.0, node.data.steerWheel.centerPos.y() - 0.02));
 +        offset.ry() -= m_ctrlSteerWheel.rangeModifier ? extended : normal;
      }
      if (m_ctrlSteerWheel.pressedRight) {
